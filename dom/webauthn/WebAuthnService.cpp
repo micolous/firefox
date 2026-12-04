@@ -643,4 +643,10 @@ WebAuthnService::StopLogging() {
   return AuthrsService()->StopLogging();
 }
 
+NS_IMETHODIMP
+WebAuthnService::GetBleCentralForTesting(nsICtapBleCentral **retval) {
+  MOZ_ASSERT(NS_IsMainThread());
+  return AuthrsService()->GetBleCentralForTesting(retval);
+}
+
 }  // namespace mozilla::dom

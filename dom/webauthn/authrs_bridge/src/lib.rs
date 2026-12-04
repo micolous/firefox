@@ -43,28 +43,38 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvError, Sender};
 use std::sync::{Arc, Mutex};
 use thin_vec::{thin_vec, ThinVec};
-use xpcom::interfaces::{
-    nsICredentialParameters, nsIObserverService, nsIWebAuthnAttObj,
-    nsIWebAuthnAutoFillEntriesCallback, nsIWebAuthnAutoFillEntry, nsIWebAuthnRegisterArgs,
-    nsIWebAuthnRegisterPromise, nsIWebAuthnRegisterResult, nsIWebAuthnService, nsIWebAuthnSignArgs,
-    nsIWebAuthnSignPromise, nsIWebAuthnSignResult,
+use xpcom::{
+    interfaces::{
+        nsICredentialParameters, nsICtapBleCentral, nsIObserverService, nsIWebAuthnAttObj,
+        nsIWebAuthnAutoFillEntriesCallback, nsIWebAuthnAutoFillEntry, nsIWebAuthnRegisterArgs,
+        nsIWebAuthnRegisterPromise, nsIWebAuthnRegisterResult, nsIWebAuthnService,
+        nsIWebAuthnSignArgs, nsIWebAuthnSignPromise, nsIWebAuthnSignResult,
+    },
+    nsID,
 };
 use xpcom::{xpcom_method, RefPtr};
+
 mod about_webauthn_controller;
 use about_webauthn_controller::*;
+mod cable;
+use crate::cable::CableTokenManager;
 mod test_token;
 use test_token::TestTokenManager;
 
 fn authrs_to_nserror(e: AuthenticatorError) -> nsresult {
     match e {
-        AuthenticatorError::CredentialExcluded => NS_ERROR_DOM_INVALID_STATE_ERR,
+        AuthenticatorError::CredentialExcluded | AuthenticatorError::NoCredentials { .. } => {
+            NS_ERROR_DOM_INVALID_STATE_ERR
+        }
         _ => NS_ERROR_DOM_NOT_ALLOWED_ERR,
     }
 }
 
 fn should_cancel_prompts<T>(result: &Result<T, AuthenticatorError>) -> bool {
     match result {
-        Err(AuthenticatorError::CredentialExcluded) | Err(AuthenticatorError::PinError(_)) => false,
+        Err(AuthenticatorError::CredentialExcluded)
+        | Err(AuthenticatorError::NoCredentials { .. })
+        | Err(AuthenticatorError::PinError(_)) => false,
         _ => true,
     }
 }
@@ -75,6 +85,7 @@ fn should_cancel_prompts<T>(result: &Result<T, AuthenticatorError>) -> bool {
 #[derive(Serialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 enum BrowserPromptType<'a> {
+    /// The selected authenticator is already registered.
     AlreadyRegistered,
     Cancel,
     DeviceBlocked,
@@ -111,6 +122,8 @@ enum BrowserPromptType<'a> {
     UnknownError,
     /// No devices found during initial enumeration.
     NoDevicesFound,
+    /// The selected authenticator does not hold an accepted credential.
+    NoCredentials { discoverable: bool },
 }
 
 #[derive(Debug)]
@@ -118,6 +131,7 @@ enum PromptTarget {
     Browser,
     AboutPage,
     Logging,
+    Hybrid,
 }
 
 #[derive(Serialize)]
@@ -135,6 +149,7 @@ fn notify_observers(prompt_target: PromptTarget, json: nsString) -> Result<(), n
         PromptTarget::Browser => cstr!("webauthn-prompt"),
         PromptTarget::AboutPage => cstr!("about-webauthn-prompt"),
         PromptTarget::Logging => cstr!("webauthn-logging"),
+        PromptTarget::Hybrid => cstr!("webauthn-hybrid"),
     };
 
     RunnableBuilder::new("AuthrsService::send_prompt", move || {
@@ -730,10 +745,11 @@ struct TransactionState {
 }
 
 // AuthrsService provides an nsIWebAuthnService built on top of authenticator-rs.
-#[xpcom(implement(nsIWebAuthnService), atomic)]
+#[xpcom(implement(nsIWebAuthnService, nsICtapBleCentralEventCallback), atomic)]
 pub struct AuthrsService {
     usb_token_manager: Mutex<StateMachine>,
     test_token_manager: TestTokenManager,
+    cable_token_manager: Mutex<CableTokenManager>,
     transaction: Arc<Mutex<Option<TransactionState>>>,
     do_logging: Arc<AtomicBool>,
 }
@@ -1032,6 +1048,7 @@ impl AuthrsService {
                     return;
                 };
                 if let Err(AuthenticatorError::CredentialExcluded) = result {
+                    let _ = cancel_prompts(tid);
                     let _ = send_prompt(
                         BrowserPromptType::AlreadyRegistered,
                         tid,
@@ -1044,6 +1061,7 @@ impl AuthrsService {
                     // operation terminates.
                     let _ = cancel_prompts(tid);
                 }
+                info!("sending promise resolution: {result:?}");
                 let _ = promise.resolve_or_reject(result.map_err(authrs_to_nserror));
                 *guard = None;
             }),
@@ -1053,7 +1071,27 @@ impl AuthrsService {
         // in parallel to any number of transports. We only support the USB transport in production
         // configurations, so we do not need the full generality of `AuthenticatorService` here.
         // We disable the USB transport in tests that use virtual devices.
-        if static_prefs::pref!("security.webauth.webauthn_enable_usbtoken") {
+        if !info.use_ctap1_fallback && static_prefs::pref!("security.webauth.webauthn_enable_cable")
+        {
+            // TODO: make this dispatch in a "platformy" way.
+            self.cable_token_manager
+                .lock()
+                .unwrap()
+                .register(
+                    &self,
+                    timeout_ms,
+                    info,
+                    tid,
+                    browsing_context_id,
+                    status_tx,
+                    state_callback.clone(),
+                )
+                .inspect_err(|e| {
+                    state_callback.call(Err(AuthenticatorError::Custom(format!("nserror: {e:?}"))));
+                    self.discard_transaction()
+                })?;
+            info!("cable was dispatched OK");
+        } else if static_prefs::pref!("security.webauth.webauthn_enable_usbtoken") {
             // TODO(Bug 1855290) Remove this presence prompt
             send_prompt(
                 BrowserPromptType::Presence,
@@ -1272,6 +1310,7 @@ impl AuthrsService {
         };
 
         let callback_transaction = self.transaction.clone();
+        let callback_origin = info.origin.clone();
         let state_callback = StateCallback::<Result<SignResult, AuthenticatorError>>::new(
             Box::new(move |mut result| {
                 let mut guard = callback_transaction.lock().unwrap();
@@ -1284,6 +1323,15 @@ impl AuthrsService {
                 let TransactionPromise::Sign(ref promise) = state.promise else {
                     return;
                 };
+                if let Err(AuthenticatorError::NoCredentials { discoverable }) = result {
+                    let _ = cancel_prompts(tid);
+                    let _ = send_prompt(
+                        BrowserPromptType::NoCredentials { discoverable },
+                        tid,
+                        Some(&callback_origin),
+                        Some(browsing_context_id),
+                    );
+                }
                 if uniq_allowed_cred.is_some() {
                     // In CTAP 2.0, but not CTAP 2.1, the assertion object's credential field
                     // "May be omitted if the allowList has exactly one credential." If we had
@@ -1297,22 +1345,42 @@ impl AuthrsService {
                     // operation terminates.
                     let _ = cancel_prompts(tid);
                 }
+                info!("sending assertion promise resolution: {result:?}");
                 let _ = promise.resolve_or_reject(result.map_err(authrs_to_nserror));
                 *guard = None;
             }),
         );
 
-        // TODO(Bug 1855290) Remove this presence prompt
-        send_prompt(
-            BrowserPromptType::Presence,
-            tid,
-            Some(&info.origin),
-            Some(browsing_context_id),
-        )
-        .inspect_err(|_| self.discard_transaction())?;
-
         // As in `register`, we are intentionally avoiding `AuthenticatorService` here.
-        if static_prefs::pref!("security.webauth.webauthn_enable_usbtoken") {
+        if !info.use_ctap1_fallback && static_prefs::pref!("security.webauth.webauthn_enable_cable")
+        {
+            // TODO: make this dispatch in a "platformy" way.
+            self.cable_token_manager
+                .lock()
+                .unwrap()
+                .sign(
+                    &self,
+                    timeout_ms,
+                    info,
+                    tid,
+                    browsing_context_id,
+                    status_tx,
+                    state_callback.clone(),
+                )
+                .inspect_err(|e| {
+                    state_callback.call(Err(AuthenticatorError::Custom(format!("nserror: {e:?}"))));
+                    self.discard_transaction();
+                })?;
+        } else if static_prefs::pref!("security.webauth.webauthn_enable_usbtoken") {
+            // TODO(Bug 1855290) Remove this presence prompt
+            send_prompt(
+                BrowserPromptType::Presence,
+                tid,
+                Some(&info.origin),
+                Some(browsing_context_id),
+            )
+            .inspect_err(|_| self.discard_transaction())?;
+
             self.usb_token_manager.lock().unwrap().sign(
                 timeout_ms as u64,
                 info,
@@ -1724,15 +1792,67 @@ impl AuthrsService {
         self.do_logging.store(false, Ordering::Relaxed);
         Ok(())
     }
+
+    // nsICtapBleCentralEventCallback implementation
+    xpcom_method!(service_data_advert => ServiceDataAdvert(
+        aPeripheralID: *const ThinVec<u8>,
+        aServiceID: *const nsID,
+        aData: *const ThinVec<u8>
+    ) -> bool);
+    fn service_data_advert(
+        &self,
+        peripheral_id: &ThinVec<u8>,
+        service_id: &nsID,
+        data: &ThinVec<u8>,
+    ) -> Result<bool, nsresult> {
+        let mut guard = self
+            .cable_token_manager
+            .lock()
+            .map_err(|_| NS_ERROR_FAILURE)?;
+        guard.service_data_advert(peripheral_id, service_id, data)
+    }
+
+    xpcom_method!(state_update => StateUpdate(aState: u8));
+    fn state_update(&self, state: u8) -> Result<(), nsresult> {
+        let mut guard = self
+            .cable_token_manager
+            .lock()
+            .map_err(|_| NS_ERROR_FAILURE)?;
+        guard.state_update(state)
+    }
+
+    xpcom_method!(stopped => Stopped());
+    fn stopped(&self) -> Result<(), nsresult> {
+        let mut guard = self
+            .cable_token_manager
+            .lock()
+            .map_err(|_| NS_ERROR_FAILURE)?;
+        guard.stopped()
+    }
+
+    xpcom_method!(get_ble_central_for_testing => GetBleCentralForTesting() -> *const nsICtapBleCentral);
+    fn get_ble_central_for_testing(&self) -> Result<RefPtr<nsICtapBleCentral>, nsresult> {
+        let guard = self
+            .cable_token_manager
+            .lock()
+            .map_err(|_| NS_ERROR_FAILURE)?;
+        guard.central.clone().ok_or(NS_ERROR_DOM_INVALID_STATE_ERR)
+    }
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn authrs_service_constructor(
     result: *mut *const nsIWebAuthnService,
 ) -> nsresult {
+    let cable_token_manager = match CableTokenManager::new() {
+        Ok(c) => c,
+        Err(e) => return e,
+    };
+
     let wrapper = AuthrsService::allocate(InitAuthrsService {
         usb_token_manager: Mutex::new(StateMachine::new()),
         test_token_manager: TestTokenManager::new(),
+        cable_token_manager: Mutex::new(cable_token_manager),
         transaction: Arc::new(Mutex::new(None)),
         do_logging: Arc::new(AtomicBool::new(false)),
     });

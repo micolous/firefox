@@ -74,7 +74,33 @@ webauthn-pin-not-set-prompt =
 webauthn-uv-blocked-prompt =
     User verification failed on { $hostname }. There were too many failed attempts and the built-in user verification method has been blocked.
 webauthn-already-registered-prompt =
-    This device is already registered. Try a different device.
+    This device is already registered with { $hostname }. Try a different device.
+# Sent when a website sends an explicit list of allowed WebAuthn credential IDs,
+# and the selected device does not contain a credential on this list.
+#
+# Variables:
+#  $hostname (String): the origin (website) asking for the authenticator.
+webauthn-no-credentials-prompt =
+    This device does not contain a credential which { $hostname } would accept for this account. Check that the username is correct, or try a different device.
+# Sent when a website attempts to authenticate using a WebAuthn discoverable
+# (resident) credential flow, and the selected device does not contain a
+# discoverable (resident) credential for that origin.
+#
+# The device might contain a non-discoverable (non-resident) credential for that
+# origin, so a user might be able to log in if they provide a username first.
+#
+# Variables:
+#  $hostname (String): the origin (website) asking for the authenticator.
+webauthn-no-credentials-discoverable-prompt =
+    This device does not contain any discoverable credentials for { $hostname }. Try a different device, or providing a username when logging in.
+# Variables:
+#  $hostname (String): the origin (website) for which an account needs to be selected.
+webauthn-scan-qr-code-prompt =
+    Scan the QR code to authenticate with { $hostname }.
+webauthn-hybrid-mc-title =
+    Scan the QR code with an iPhone, iPad or Android device to save a passkey.
+webauthn-hybrid-ga-title =
+    Scan the QR code with an iPhone, iPad or Android device to authenticate with a passkey.
 webauthn-cancel = Cancel
     .accesskey = c
 webauthn-allow = Allow

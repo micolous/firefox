@@ -30,13 +30,16 @@ pub use crate::{
     symmetric_state::SymmetricState,
 };
 
+#[cfg(feature = "xpcom")]
+pub use crate::handshake::{CtapCableInitiatorHandshake, CtapCableResponder};
+
 pub type Result<T = ()> = std::result::Result<T, Error>;
 pub const ALG: AeadAlgorithms = AeadAlgorithms::Aes256Gcm;
 pub const KEY_LENGTH: usize = ALG.key_len() as usize;
 
 /// Convert `buf` to an upper-case, base16 encoded string.
 #[must_use]
-fn hex<A: AsRef<[u8]>>(buf: A) -> String {
+pub fn hex<A: AsRef<[u8]>>(buf: A) -> String {
     let buf = buf.as_ref();
     let mut ret = String::with_capacity(buf.len() * 2);
     for b in buf {

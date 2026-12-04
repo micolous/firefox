@@ -79,7 +79,7 @@ impl StateMachine {
                 // this device. NOTE: We send one status update per device, so the recipient should be
                 // prepared to receive the message multiple times.
                 send_status(status, crate::StatusUpdate::SelectDeviceNotice);
-                match dev.block_and_blink(&keep_blinking) {
+                match dev.block_and_blink(&keep_blinking, None) {
                     BlinkResult::DeviceSelected => {
                         // User selected us. Let DeviceSelector know, so it can cancel all other
                         // outstanding open blink-requests. If we fail to send the SelectedToken

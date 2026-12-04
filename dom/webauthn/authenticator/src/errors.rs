@@ -40,6 +40,11 @@ pub enum AuthenticatorError {
     UnsupportedOption(UnsupportedOption),
     CancelledByUser,
     CredentialExcluded,
+    /// No credentials exist on the device.
+    NoCredentials {
+        /// When `true`, this is indicated from a discoverable flow (empty `allowedCredentials`).
+        discoverable: bool,
+    },
 }
 
 impl std::error::Error for AuthenticatorError {}
@@ -77,6 +82,13 @@ impl fmt::Display for AuthenticatorError {
             }
             AuthenticatorError::CredentialExcluded => {
                 write!(f, "Credential excluded.")
+            }
+            AuthenticatorError::NoCredentials { discoverable } => {
+                if discoverable {
+                    write!(f, "Authenticator does not contain a resident credential for this relying party.")
+                } else {
+                    write!(f, "Authenticator does not contain any allowed credential.")
+                }
             }
         }
     }

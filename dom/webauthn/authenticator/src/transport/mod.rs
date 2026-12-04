@@ -227,21 +227,25 @@ where
         Ok(())
     }
 
-    fn block_and_blink(&mut self, keep_alive: &dyn Fn() -> bool) -> BlinkResult {
+    fn block_and_blink(
+        &mut self,
+        keep_alive: &dyn Fn() -> bool,
+        status: Option<&Sender<StatusUpdate>>,
+    ) -> BlinkResult {
         let supports_select_cmd = self.get_protocol() == FidoProtocol::CTAP2
             && self
                 .get_authenticator_info()
                 .is_some_and(|i| i.versions.contains(&AuthenticatorVersion::FIDO_2_1));
         let resp = if supports_select_cmd {
             let msg = Selection {};
-            self.send_cbor_cancellable(&msg, keep_alive, None)
+            self.send_cbor_cancellable(&msg, keep_alive, status)
         } else {
             // We need to fake a blink-request, because FIDO2.0 forgot to specify one
             // See: https://fidoalliance.org/specs/fido-v2.0-ps-20190130/fido-client-to-authenticator-protocol-v2.0-ps-20190130.html#using-pinToken-in-authenticatorMakeCredential
             let msg = dummy_make_credentials_cmd();
             info!("Trying to blink: {:?}", &msg);
             // We don't care about the Ok-value, just if it is Ok or not
-            self.send_msg_cancellable(&msg, keep_alive, None)
+            self.send_msg_cancellable(&msg, keep_alive, status)
                 .map(|_| ())
         };
 
