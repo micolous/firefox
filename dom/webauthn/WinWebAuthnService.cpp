@@ -1241,4 +1241,10 @@ WinWebAuthnService::StartLogging() { return NS_ERROR_NOT_IMPLEMENTED; }
 NS_IMETHODIMP
 WinWebAuthnService::StopLogging() { return NS_ERROR_NOT_IMPLEMENTED; }
 
+NS_IMETHODIMP
+WinWebAuthnService::GetBleCentralForTesting(nsICtapBleCentral **_retval) {
+  MOZ_ASSERT(NS_IsMainThread());
+  return NS_ERROR_NOT_IMPLEMENTED;
+}
+
 }  // namespace mozilla::dom

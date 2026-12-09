@@ -3,6 +3,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 #include "nsISupports.idl"
+#include "nsICtapBleCentral.idl"
 #include "nsIWebAuthnArgs.idl"
 #include "nsIWebAuthnPromise.idl"
 
@@ -155,4 +156,8 @@ interface nsIWebAuthnService : nsISupports
 
     void startLogging();
     void stopLogging();
+
+    // HACX FOR TESTING
+    // Get the caBLE Token Manager's current BLE central
+    nsICtapBleCentral getBleCentralForTesting();
 };
