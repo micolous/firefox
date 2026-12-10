@@ -594,6 +594,7 @@ pub mod tests {
             extensions: AuthenticationExtensionsClientInputs::default(),
             pin: None,
             use_ctap1_fallback: false,
+            disable_preflight_filter_ctap2: false,
         }
     }
 
@@ -630,65 +631,78 @@ pub mod tests {
     }
 
     /// CTAP1 registration request.
+    ///
+    /// We should do the same thing regardless of the pre-flighting flag, because CTAP1 requires
+    /// pre-flighting.
     #[test]
     fn test_register_ctap1() {
         let mut args = dummy_register_args();
         args.user_verification_req = UserVerificationRequirement::Discouraged;
 
-        let mut dev = Device::new_skipping_serialization("preflight").unwrap();
-        make_device_simple_u2f(&mut dev);
+        for disable_preflight_filter_ctap2 in [true, false] {
+            args.disable_preflight_filter_ctap2 = disable_preflight_filter_ctap2;
 
-        let (status_tx, status_rx) = channel();
-        let (result_tx, result_rx) = channel();
-        let callback = StateCallback::new(Box::new(move |result| {
-            result_tx.send(result).expect("send result from callback");
-        }));
+            let mut dev = Device::new_skipping_serialization("preflight").unwrap();
+            make_device_simple_u2f(&mut dev);
 
-        let client_data_hash = ClientDataHash(args.client_data_hash.clone());
+            let (status_tx, status_rx) = channel();
+            let (result_tx, result_rx) = channel();
+            let callback = StateCallback::new(Box::new(move |result| {
+                result_tx.send(result).expect("send result from callback");
+            }));
 
-        // Pre-flight request
-        dev.add_upcoming_ctap1_request(&new_check_key_handle(
-            &args.relying_party,
-            &client_data_hash,
-            &args.exclude_list[0],
-        ));
-        dev.add_upcoming_ctap_error(HIDError::ApduStatus(
-            ApduErrorStatus::WrongData, // Not a registered cred
-        ));
+            let client_data_hash = ClientDataHash(args.client_data_hash.clone());
 
-        dev.add_upcoming_ctap1_request(&MakeCredentials {
-            client_data_hash,
-            rp: RelyingParty {
-                id: "example.com".to_string(),
-                name: None,
-            },
-            user: None,
-            pub_cred_params: vec![PublicKeyCredentialParameters {
-                alg: COSEAlgorithm::ES256,
-            }],
-            exclude_list: vec![],
-            extensions: MakeCredentialsExtensions::default(),
-            options: MakeCredentialsOptions::default(),
-            pin_uv_auth_param: None,
-            enterprise_attestation: None,
-            attestation_formats_preference: None,
-        });
-        // This is a CTAP2 response, but for this test we only care about the selection logic.
-        dev.add_upcoming_ctap_response(dummy_register_result());
+            // Pre-flight request
+            dev.add_upcoming_ctap1_request(&new_check_key_handle(
+                &args.relying_party,
+                &client_data_hash,
+                &args.exclude_list[0],
+            ));
+            dev.add_upcoming_ctap_error(HIDError::ApduStatus(
+                ApduErrorStatus::WrongData, // Not a registered cred
+            ));
 
-        assert!(register(&mut dev, args, status_tx, callback, &|| true));
+            dev.add_upcoming_ctap1_request(&MakeCredentials {
+                client_data_hash,
+                rp: RelyingParty {
+                    id: "example.com".to_string(),
+                    name: None,
+                },
+                user: None,
+                pub_cred_params: vec![PublicKeyCredentialParameters {
+                    alg: COSEAlgorithm::ES256,
+                }],
+                exclude_list: vec![],
+                extensions: MakeCredentialsExtensions::default(),
+                options: MakeCredentialsOptions::default(),
+                pin_uv_auth_param: None,
+                enterprise_attestation: None,
+                attestation_formats_preference: None,
+            });
+            // This is a CTAP2 response, but for this test we only care about the selection logic.
+            dev.add_upcoming_ctap_response(dummy_register_result());
 
-        // We should have been prompted for presence
-        assert_matches!(
-            status_rx.recv().expect("status update"),
-            StatusUpdate::PresenceRequired
-        );
+            assert!(register(
+                &mut dev,
+                args.clone(),
+                status_tx,
+                callback,
+                &|| true
+            ));
 
-        let result = result_rx
-            .recv()
-            .expect("expected a result from callback")
-            .expect("expected a successful result from callback");
-        assert_eq!(dummy_register_result(), result);
+            // We should have been prompted for presence
+            assert_matches!(
+                status_rx.recv().expect("status update"),
+                StatusUpdate::PresenceRequired
+            );
+
+            let result = result_rx
+                .recv()
+                .expect("expected a result from callback")
+                .expect("expected a successful result from callback");
+            assert_eq!(dummy_register_result(), result);
+        }
     }
 
     /// CTAP1 registration request when a credential already exists.
@@ -700,45 +714,55 @@ pub mod tests {
         let mut args = dummy_register_args();
         args.user_verification_req = UserVerificationRequirement::Discouraged;
 
-        let mut dev = Device::new_skipping_serialization("preflight").unwrap();
-        make_device_simple_u2f(&mut dev);
+        for disable_preflight_filter_ctap2 in [true, false] {
+            args.disable_preflight_filter_ctap2 = disable_preflight_filter_ctap2;
 
-        let (status_tx, status_rx) = channel();
-        let (result_tx, result_rx) = channel();
-        let callback = StateCallback::new(Box::new(move |result| {
-            result_tx.send(result).expect("send result from callback");
-        }));
+            let mut dev = Device::new_skipping_serialization("preflight").unwrap();
+            make_device_simple_u2f(&mut dev);
 
-        let client_data_hash = ClientDataHash(args.client_data_hash.clone());
+            let (status_tx, status_rx) = channel();
+            let (result_tx, result_rx) = channel();
+            let callback = StateCallback::new(Box::new(move |result| {
+                result_tx.send(result).expect("send result from callback");
+            }));
 
-        // Pre-flight request
-        dev.add_upcoming_ctap1_request(&new_check_key_handle(
-            &args.relying_party,
-            &client_data_hash,
-            &args.exclude_list[0],
-        ));
-        dev.add_upcoming_ctap_response(());
+            let client_data_hash = ClientDataHash(args.client_data_hash.clone());
 
-        // We should now get a dummy MakeCredentials request to wait for user interaction.
-        dev.add_upcoming_ctap1_request(&dummy_make_credentials_cmd());
-        // The actual error shouldn't matter.
-        dev.add_upcoming_ctap_error(HIDError::ApduStatus(
-            ApduErrorStatus::ConditionsNotSatisfied,
-        ));
+            // Pre-flight request
+            dev.add_upcoming_ctap1_request(&new_check_key_handle(
+                &args.relying_party,
+                &client_data_hash,
+                &args.exclude_list[0],
+            ));
+            dev.add_upcoming_ctap_response(());
 
-        assert!(!register(&mut dev, args, status_tx, callback, &|| true));
+            // We should now get a dummy MakeCredentials request to wait for user interaction.
+            dev.add_upcoming_ctap1_request(&dummy_make_credentials_cmd());
+            // The actual error shouldn't matter.
+            dev.add_upcoming_ctap_error(HIDError::ApduStatus(
+                ApduErrorStatus::ConditionsNotSatisfied,
+            ));
 
-        // We should have been prompted for presence
-        assert_matches!(
-            status_rx.recv().expect("status update"),
-            StatusUpdate::PresenceRequired
-        );
+            assert!(!register(
+                &mut dev,
+                args.clone(),
+                status_tx,
+                callback,
+                &|| true
+            ));
 
-        let result = result_rx
-            .recv()
-            .expect("expected a result from callback")
-            .expect_err("expected a failure result from callback");
-        assert_matches!(result, AuthenticatorError::CredentialExcluded);
+            // We should have been prompted for presence
+            assert_matches!(
+                status_rx.recv().expect("status update"),
+                StatusUpdate::PresenceRequired
+            );
+
+            let result = result_rx
+                .recv()
+                .expect("expected a result from callback")
+                .expect_err("expected a failure result from callback");
+            assert_matches!(result, AuthenticatorError::CredentialExcluded);
+        }
     }
 
     /// CTAP2 registration request, with pre-flighting.
@@ -870,6 +894,127 @@ pub mod tests {
         assert_matches!(result, AuthenticatorError::CredentialExcluded);
     }
 
+    /// CTAP2 registration request, without pre-flighting.
+    #[test]
+    fn test_no_preflight_register_ctap2() {
+        let mut dev = Device::new_skipping_serialization("preflight").unwrap();
+        make_device_with_built_in_uv(&mut dev);
+
+        let (status_tx, status_rx) = channel();
+        let (result_tx, result_rx) = channel();
+        let callback = StateCallback::new(Box::new(move |result| {
+            result_tx.send(result).expect("send result from callback");
+        }));
+
+        let mut args = dummy_register_args();
+        args.disable_preflight_filter_ctap2 = true;
+
+        // We should do a MakeCredentials immediately when pre-flight is disabled.
+        dev.add_upcoming_ctap2_request(&MakeCredentials {
+            client_data_hash: ClientDataHash([0x12; 32]),
+            rp: RelyingParty {
+                id: "example.com".to_string(),
+                name: Some("Example".to_string()),
+            },
+            user: Some(PublicKeyCredentialUserEntity {
+                id: vec![0x42; 32],
+                name: Some("firefox@example.com".to_string()),
+                display_name: Some("Firefox".to_string()),
+            }),
+            pub_cred_params: vec![PublicKeyCredentialParameters {
+                alg: COSEAlgorithm::ES256,
+            }],
+            exclude_list: vec![PublicKeyCredentialDescriptor {
+                id: vec![0x23; 10],
+                transports: vec![],
+            }],
+            extensions: MakeCredentialsExtensions::default(),
+            options: MakeCredentialsOptions {
+                resident_key: Some(false),
+                user_verification: Some(true),
+            },
+            pin_uv_auth_param: None,
+            enterprise_attestation: None,
+            attestation_formats_preference: None,
+        });
+        dev.add_upcoming_ctap_response(dummy_register_result());
+
+        assert!(register(&mut dev, args, status_tx, callback, &|| true));
+
+        // We should have been prompted for presence
+        assert_matches!(
+            status_rx.recv().expect("status update"),
+            StatusUpdate::PresenceRequired
+        );
+
+        let result = result_rx
+            .recv()
+            .expect("expected a result from callback")
+            .expect("expected a successful result from callback");
+        assert_eq!(dummy_register_result(), result);
+    }
+
+    /// CTAP2 registration request, without pre-flighting, when the credential already exists.
+    #[test]
+    fn test_no_preflight_register_ctap2_already_exists() {
+        let mut dev = Device::new_skipping_serialization("preflight").unwrap();
+        make_device_with_built_in_uv(&mut dev);
+
+        let (status_tx, status_rx) = channel();
+        let (result_tx, result_rx) = channel();
+        let callback = StateCallback::new(Box::new(move |result| {
+            result_tx.send(result).expect("send result from callback");
+        }));
+
+        let mut args = dummy_register_args();
+        args.disable_preflight_filter_ctap2 = true;
+
+        // We should do a MakeCredentials immediately when pre-flight is disabled.
+        // Actual MakeCredential request will be our exclude list, that we'll fail
+        dev.add_upcoming_ctap2_request(&MakeCredentials {
+            client_data_hash: ClientDataHash([0x12; 32]),
+            rp: RelyingParty {
+                id: "example.com".to_string(),
+                name: Some("Example".to_string()),
+            },
+            user: Some(PublicKeyCredentialUserEntity {
+                id: vec![0x42; 32],
+                name: Some("firefox@example.com".to_string()),
+                display_name: Some("Firefox".to_string()),
+            }),
+            pub_cred_params: vec![PublicKeyCredentialParameters {
+                alg: COSEAlgorithm::ES256,
+            }],
+            exclude_list: args.exclude_list.clone(),
+            extensions: MakeCredentialsExtensions::default(),
+            options: MakeCredentialsOptions {
+                resident_key: Some(false),
+                user_verification: Some(true),
+            },
+            pin_uv_auth_param: None,
+            enterprise_attestation: None,
+            attestation_formats_preference: None,
+        });
+        dev.add_upcoming_ctap_error(HIDError::Command(CommandError::StatusCode(
+            StatusCode::CredentialExcluded,
+            None,
+        )));
+
+        assert!(!register(&mut dev, args, status_tx, callback, &|| true));
+
+        // We should have been prompted for presence
+        assert_matches!(
+            status_rx.recv().expect("status update"),
+            StatusUpdate::PresenceRequired
+        );
+
+        let result = result_rx
+            .recv()
+            .expect("expected a result from callback")
+            .expect_err("expected a failure result from callback");
+        assert_matches!(result, AuthenticatorError::CredentialExcluded);
+    }
+
     fn dummy_sign_args() -> SignArgs {
         SignArgs {
             client_data_hash: [0x12; 32],
@@ -889,6 +1034,7 @@ pub mod tests {
             extensions: AuthenticationExtensionsClientInputs::default(),
             pin: None,
             use_ctap1_fallback: false,
+            disable_preflight_filter_ctap2: false,
             user_presence_req: true,
         }
     }
@@ -947,64 +1093,68 @@ pub mod tests {
             name: None,
         };
 
-        let mut dev = Device::new_skipping_serialization("preflight").unwrap();
-        make_device_simple_u2f(&mut dev);
+        for disable_preflight_filter_ctap2 in [true, false] {
+            args.disable_preflight_filter_ctap2 = disable_preflight_filter_ctap2;
 
-        let (status_tx, status_rx) = channel();
-        let (result_tx, result_rx) = channel();
-        let callback = StateCallback::new(Box::new(move |result| {
-            result_tx.send(result).expect("send result from callback");
-        }));
+            let mut dev = Device::new_skipping_serialization("preflight").unwrap();
+            make_device_simple_u2f(&mut dev);
 
-        let client_data_hash = ClientDataHash(args.client_data_hash.clone());
+            let (status_tx, status_rx) = channel();
+            let (result_tx, result_rx) = channel();
+            let callback = StateCallback::new(Box::new(move |result| {
+                result_tx.send(result).expect("send result from callback");
+            }));
 
-        // Pre-flight requests
-        dev.add_upcoming_ctap1_request(&new_check_key_handle(
-            &rp,
-            &client_data_hash,
-            &args.allow_list[0],
-        ));
-        dev.add_upcoming_ctap_error(HIDError::ApduStatus(
-            ApduErrorStatus::WrongData, // Not a registered cred
-        ));
+            let client_data_hash = ClientDataHash(args.client_data_hash.clone());
 
-        dev.add_upcoming_ctap1_request(&new_check_key_handle(
-            &rp,
-            &client_data_hash,
-            &args.allow_list[1],
-        ));
-        dev.add_upcoming_ctap_response(());
+            // Pre-flight requests
+            dev.add_upcoming_ctap1_request(&new_check_key_handle(
+                &rp,
+                &client_data_hash,
+                &args.allow_list[0],
+            ));
+            dev.add_upcoming_ctap_error(HIDError::ApduStatus(
+                ApduErrorStatus::WrongData, // Not a registered cred
+            ));
 
-        // Actual GetAssertion request
-        dev.add_upcoming_ctap1_request(&GetAssertion {
-            client_data_hash: ClientDataHash([0x12; 32]),
-            rp: rp.clone(),
-            allow_list: vec![args.allow_list[1].clone()],
-            extensions: Default::default(),
-            options: GetAssertionOptions {
-                user_presence: Some(true),
-                user_verification: Some(false),
-            },
-            pin_uv_auth_param: None,
-            enterprise_attestation: None,
-            attestation_formats_preference: None,
-        });
-        // This is a CTAP2 response, but for this test we only care about the selection logic.
-        dev.add_upcoming_ctap_response(vec![dummy_sign_result()]);
+            dev.add_upcoming_ctap1_request(&new_check_key_handle(
+                &rp,
+                &client_data_hash,
+                &args.allow_list[1],
+            ));
+            dev.add_upcoming_ctap_response(());
 
-        assert!(sign(&mut dev, args, status_tx, callback, &|| true));
+            // Actual GetAssertion request
+            dev.add_upcoming_ctap1_request(&GetAssertion {
+                client_data_hash: ClientDataHash([0x12; 32]),
+                rp: rp.clone(),
+                allow_list: vec![args.allow_list[1].clone()],
+                extensions: Default::default(),
+                options: GetAssertionOptions {
+                    user_presence: Some(true),
+                    user_verification: Some(false),
+                },
+                pin_uv_auth_param: None,
+                enterprise_attestation: None,
+                attestation_formats_preference: None,
+            });
+            // This is a CTAP2 response, but for this test we only care about the selection logic.
+            dev.add_upcoming_ctap_response(vec![dummy_sign_result()]);
 
-        // We should have been prompted for presence
-        assert_matches!(
-            status_rx.recv().expect("status update"),
-            StatusUpdate::PresenceRequired
-        );
+            assert!(sign(&mut dev, args.clone(), status_tx, callback, &|| true));
 
-        let result = result_rx
-            .recv()
-            .expect("expected a result from callback")
-            .expect("expected a successful result from callback");
-        assert_eq!(dummy_sign_result(), result);
+            // We should have been prompted for presence
+            assert_matches!(
+                status_rx.recv().expect("status update"),
+                StatusUpdate::PresenceRequired
+            );
+
+            let result = result_rx
+                .recv()
+                .expect("expected a result from callback")
+                .expect("expected a successful result from callback");
+            assert_eq!(dummy_sign_result(), result);
+        }
     }
 
     /// CTAP1 registration request when there are no credentials.
@@ -1020,62 +1170,66 @@ pub mod tests {
             name: None,
         };
 
-        let mut dev = Device::new_skipping_serialization("preflight").unwrap();
-        make_device_simple_u2f(&mut dev);
+        for disable_preflight_filter_ctap2 in [true, false] {
+            args.disable_preflight_filter_ctap2 = disable_preflight_filter_ctap2;
 
-        let (status_tx, status_rx) = channel();
-        let (result_tx, result_rx) = channel();
-        let callback = StateCallback::new(Box::new(move |result| {
-            result_tx.send(result).expect("send result from callback");
-        }));
+            let mut dev = Device::new_skipping_serialization("preflight").unwrap();
+            make_device_simple_u2f(&mut dev);
 
-        let client_data_hash = ClientDataHash(args.client_data_hash.clone());
+            let (status_tx, status_rx) = channel();
+            let (result_tx, result_rx) = channel();
+            let callback = StateCallback::new(Box::new(move |result| {
+                result_tx.send(result).expect("send result from callback");
+            }));
 
-        // Pre-flight requests
-        dev.add_upcoming_ctap1_request(&new_check_key_handle(
-            &rp,
-            &client_data_hash,
-            &args.allow_list[0],
-        ));
-        dev.add_upcoming_ctap_error(HIDError::ApduStatus(
-            ApduErrorStatus::WrongData, // Not a registered cred
-        ));
+            let client_data_hash = ClientDataHash(args.client_data_hash.clone());
 
-        dev.add_upcoming_ctap1_request(&new_check_key_handle(
-            &rp,
-            &client_data_hash,
-            &args.allow_list[1],
-        ));
-        dev.add_upcoming_ctap_error(HIDError::ApduStatus(
-            ApduErrorStatus::WrongData, // Not a registered cred
-        ));
+            // Pre-flight requests
+            dev.add_upcoming_ctap1_request(&new_check_key_handle(
+                &rp,
+                &client_data_hash,
+                &args.allow_list[0],
+            ));
+            dev.add_upcoming_ctap_error(HIDError::ApduStatus(
+                ApduErrorStatus::WrongData, // Not a registered cred
+            ));
 
-        // We should now get a dummy MakeCredentials request to wait for user interaction.
-        dev.add_upcoming_ctap1_request(&dummy_make_credentials_cmd());
-        // The actual error shouldn't matter.
-        dev.add_upcoming_ctap_error(HIDError::ApduStatus(
-            ApduErrorStatus::ConditionsNotSatisfied,
-        ));
+            dev.add_upcoming_ctap1_request(&new_check_key_handle(
+                &rp,
+                &client_data_hash,
+                &args.allow_list[1],
+            ));
+            dev.add_upcoming_ctap_error(HIDError::ApduStatus(
+                ApduErrorStatus::WrongData, // Not a registered cred
+            ));
 
-        assert!(!sign(&mut dev, args, status_tx, callback, &|| true));
+            // We should now get a dummy MakeCredentials request to wait for user interaction.
+            dev.add_upcoming_ctap1_request(&dummy_make_credentials_cmd());
+            // The actual error shouldn't matter.
+            dev.add_upcoming_ctap_error(HIDError::ApduStatus(
+                ApduErrorStatus::ConditionsNotSatisfied,
+            ));
 
-        // We should have been prompted for presence
-        assert_matches!(
-            status_rx.recv().expect("status update"),
-            StatusUpdate::PresenceRequired
-        );
+            assert!(!sign(&mut dev, args.clone(), status_tx, callback, &|| true));
 
-        let result = result_rx
-            .recv()
-            .expect("expected a result from callback")
-            .expect_err("expected a failure result from callback");
-        assert_matches!(
-            result,
-            AuthenticatorError::HIDError(HIDError::Command(CommandError::StatusCode(
-                StatusCode::NoCredentials,
-                _,
-            )))
-        );
+            // We should have been prompted for presence
+            assert_matches!(
+                status_rx.recv().expect("status update"),
+                StatusUpdate::PresenceRequired
+            );
+
+            let result = result_rx
+                .recv()
+                .expect("expected a result from callback")
+                .expect_err("expected a failure result from callback");
+            assert_matches!(
+                result,
+                AuthenticatorError::HIDError(HIDError::Command(CommandError::StatusCode(
+                    StatusCode::NoCredentials,
+                    _,
+                )))
+            );
+        }
     }
 
     /// CTAP2 sign request, with pre-flighting.
@@ -1163,6 +1317,115 @@ pub mod tests {
         dev.add_upcoming_ctap2_request(&dummy_make_credentials_cmd());
         dev.add_upcoming_ctap_error(HIDError::Command(CommandError::StatusCode(
             StatusCode::PinNotSet,
+            None,
+        )));
+
+        assert!(!sign(&mut dev, args, status_tx, callback, &|| true));
+
+        // We should have been prompted for presence
+        assert_matches!(
+            status_rx.recv().expect("status update"),
+            StatusUpdate::PresenceRequired
+        );
+
+        let result = result_rx
+            .recv()
+            .expect("expected a result from callback")
+            .expect_err("expected a failure result from callback");
+        assert_matches!(
+            result,
+            AuthenticatorError::HIDError(HIDError::Command(CommandError::StatusCode(
+                StatusCode::NoCredentials,
+                _,
+            )))
+        );
+    }
+
+    /// CTAP2 sign request, without pre-flighting.
+    #[test]
+    fn test_no_preflight_sign_ctap2() {
+        let mut dev = Device::new_skipping_serialization("preflight").unwrap();
+        make_device_with_built_in_uv(&mut dev);
+
+        let (status_tx, status_rx) = channel();
+        let (result_tx, result_rx) = channel();
+        let callback = StateCallback::new(Box::new(move |result| {
+            result_tx.send(result).expect("send result from callback");
+        }));
+
+        let mut args = dummy_sign_args();
+        args.disable_preflight_filter_ctap2 = true;
+        let rp = RelyingParty {
+            id: "example.com".to_string(),
+            name: Some("Example".to_string()),
+        };
+
+        // Actual GetAssertion request
+        dev.add_upcoming_ctap2_request(&GetAssertion {
+            client_data_hash: ClientDataHash([0x12; 32]),
+            rp,
+            allow_list: args.allow_list.clone(),
+            extensions: Default::default(),
+            options: GetAssertionOptions {
+                user_presence: Some(true),
+                user_verification: Some(true),
+            },
+            pin_uv_auth_param: None,
+            enterprise_attestation: None,
+            attestation_formats_preference: None,
+        });
+        dev.add_upcoming_ctap_response(vec![dummy_sign_result()]);
+
+        assert!(sign(&mut dev, args, status_tx, callback, &|| true));
+
+        // We should have been prompted for presence
+        assert_matches!(
+            status_rx.recv().expect("status update"),
+            StatusUpdate::PresenceRequired
+        );
+
+        let result = result_rx
+            .recv()
+            .expect("expected a result from callback")
+            .expect("expected a successful result from callback");
+        assert_eq!(dummy_sign_result(), result);
+    }
+
+    /// CTAP2 sign request, without pre-flighting, when there are no credentials.
+    #[test]
+    fn test_no_preflight_sign_ctap2_no_credentials() {
+        let mut dev = Device::new_skipping_serialization("preflight").unwrap();
+        make_device_with_built_in_uv(&mut dev);
+
+        let (status_tx, status_rx) = channel();
+        let (result_tx, result_rx) = channel();
+        let callback = StateCallback::new(Box::new(move |result| {
+            result_tx.send(result).expect("send result from callback");
+        }));
+
+        let mut args = dummy_sign_args();
+        args.disable_preflight_filter_ctap2 = true;
+        let rp = RelyingParty {
+            id: "example.com".to_string(),
+            name: Some("Example".to_string()),
+        };
+
+        // Actual GetAssertion request
+        dev.add_upcoming_ctap2_request(&GetAssertion {
+            client_data_hash: ClientDataHash([0x12; 32]),
+            rp,
+            allow_list: args.allow_list.clone(),
+            extensions: Default::default(),
+            options: GetAssertionOptions {
+                user_presence: Some(true),
+                user_verification: Some(true),
+            },
+            pin_uv_auth_param: None,
+            enterprise_attestation: None,
+            attestation_formats_preference: None,
+        });
+        dev.add_upcoming_ctap_error(HIDError::Command(CommandError::StatusCode(
+            StatusCode::NoCredentials,
             None,
         )));
 

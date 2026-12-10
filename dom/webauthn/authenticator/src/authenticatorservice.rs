@@ -36,6 +36,13 @@ pub struct RegisterArgs {
     ///
     /// [0]: https://fidoalliance.org/specs/fido-v2.1-ps-20210615/fido-client-to-authenticator-protocol-v2.1-ps-errata-20220621.html#u2f-authenticatorMakeCredential-interoperability
     pub use_ctap1_fallback: bool,
+
+    /// Don't send pre-flight `GetAssertion(up = false)` requests to filter the credential exclude
+    /// list when using CTAP2.
+    ///
+    /// This is needed for caBLE authenticators, where all requests trigger user verification, and
+    /// iOS devices don't allow a `GetAssertion` request in a `MakeCredential` ceremony.
+    pub disable_preflight_filter_ctap2: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -58,6 +65,12 @@ pub struct SignArgs {
     ///
     /// [0]: https://fidoalliance.org/specs/fido-v2.1-ps-20210615/fido-client-to-authenticator-protocol-v2.1-ps-errata-20220621.html#u2f-authenticatorGetAssertion-interoperability
     pub use_ctap1_fallback: bool,
+
+    /// Don't send pre-flight requests with `uv: false` to filter the credential list when using
+    /// CTAP2.
+    ///
+    /// This is needed for caBLE authenticators, where all requests trigger user verification.
+    pub disable_preflight_filter_ctap2: bool,
 }
 
 pub trait AuthenticatorTransport {
@@ -471,6 +484,7 @@ mod tests {
                     extensions: Default::default(),
                     pin: None,
                     use_ctap1_fallback: false,
+                    disable_preflight_filter_ctap2: false,
                 },
                 status_tx.clone(),
                 StateCallback::new(Box::new(move |_rv| {})),
@@ -492,6 +506,7 @@ mod tests {
                     extensions: Default::default(),
                     pin: None,
                     use_ctap1_fallback: false,
+                    disable_preflight_filter_ctap2: false,
                 },
                 status_tx,
                 StateCallback::new(Box::new(move |_rv| {})),
@@ -547,6 +562,7 @@ mod tests {
                     extensions: Default::default(),
                     pin: None,
                     use_ctap1_fallback: false,
+                    disable_preflight_filter_ctap2: false,
                 },
                 status_tx,
                 callback.clone(),
@@ -591,6 +607,7 @@ mod tests {
                     extensions: Default::default(),
                     pin: None,
                     use_ctap1_fallback: false,
+                    disable_preflight_filter_ctap2: false,
                 },
                 status_tx,
                 callback.clone(),
@@ -642,6 +659,7 @@ mod tests {
                     extensions: Default::default(),
                     pin: None,
                     use_ctap1_fallback: false,
+                    disable_preflight_filter_ctap2: false,
                 },
                 status_tx,
                 callback.clone(),

@@ -535,10 +535,12 @@ pub fn register<Dev: FidoDevice>(
     let mut skip_uv = false;
     let mut pin = args.pin;
     while alive() {
-        // Requesting both because pre-flighting (credential list filtering)
-        // can potentially send GetAssertion-commands
-        let mut permissions =
-            PinUvAuthTokenPermission::MakeCredential | PinUvAuthTokenPermission::GetAssertion;
+        let mut permissions = PinUvAuthTokenPermission::MakeCredential;
+        if !args.disable_preflight_filter_ctap2 {
+            // Requesting both because pre-flighting (credential list filtering)
+            // can potentially send GetAssertion-commands
+            permissions |= PinUvAuthTokenPermission::GetAssertion;
+        }
         if has_large_blob {
             permissions |= PinUvAuthTokenPermission::LargeBlobWrite;
         }
@@ -557,7 +559,12 @@ pub fn register<Dev: FidoDevice>(
             callback
         );
         // Do "pre-flight": Filter the exclude-list
-        if dev.get_protocol() == FidoProtocol::CTAP2 {
+        if makecred.exclude_list.is_empty()
+            || (dev.get_protocol() == FidoProtocol::CTAP2 && args.disable_preflight_filter_ctap2)
+        {
+            // We don't need to filter the exclude list if it is empty, or if we're using CTAP2
+            // without pre-flight flitering.
+        } else if dev.get_protocol() == FidoProtocol::CTAP2 {
             makecred.exclude_list = unwrap_result!(
                 do_credential_list_filtering_ctap2(
                     dev,
@@ -568,6 +575,9 @@ pub fn register<Dev: FidoDevice>(
                 ),
                 callback
             );
+            // If the authenticator holds a matching credential, exclude_list will be non-empty.
+            // The authenticator will reject the final MakeCredential request, but wait for user
+            // presence.
         } else {
             let key_handle = do_credential_list_filtering_ctap1(
                 dev,
@@ -660,6 +670,7 @@ pub fn sign<Dev: FidoDevice>(
     let mut allow_list = args.allow_list;
     let mut rp_id = RelyingParty::from(args.relying_party_id);
     let client_data_hash = ClientDataHash(args.client_data_hash);
+    let mut use_app_id = false;
     if let Some(ref app_id) = args.extensions.app_id {
         if !allow_list.is_empty() {
             // Try to silently discover U2F credentials that require the FIDO App ID extension. If
@@ -675,6 +686,7 @@ pub fn sign<Dev: FidoDevice>(
             if !silent_creds.is_empty() {
                 allow_list = silent_creds;
                 rp_id = alt_rp_id;
+                use_app_id = true;
             }
         }
     }
@@ -710,7 +722,15 @@ pub fn sign<Dev: FidoDevice>(
 
         // Do "pre-flight": Filter the allow-list
         let original_allow_list_was_empty = get_assertion.allow_list.is_empty();
-        if dev.get_protocol() == FidoProtocol::CTAP2 {
+        if original_allow_list_was_empty
+            || use_app_id
+            || (dev.get_protocol() == FidoProtocol::CTAP2 && args.disable_preflight_filter_ctap2)
+        {
+            // We don't need to filter the allow list if:
+            // * it is empty
+            // * AppID has already filtered it
+            // * we're using CTAP2 without pre-flight flitering
+        } else if dev.get_protocol() == FidoProtocol::CTAP2 {
             get_assertion.allow_list = unwrap_result!(
                 do_credential_list_filtering_ctap2(
                     dev,
@@ -741,7 +761,16 @@ pub fn sign<Dev: FidoDevice>(
 
         // If the incoming list was not empty, but the filtered list is, we have to error out
         if !original_allow_list_was_empty && get_assertion.allow_list.is_empty() {
-            // We have to collect a user interaction
+            // WebAuthn-3 §5.1.4.2, Step 3, "is not empty", Step 3:
+            // "If allowCredentialDescriptorList is empty, return false."
+            //
+            // When this is called from inside the StateMachine, we need to provide an opportunity
+            // for another authenticator to step in and provide a credential. Doing it this way
+            // also lets us tell the user which of their authenticators does not hold a credential.
+            //
+            // We need to skip this check with caBLE (where this would create a dummy resident
+            // credential) and when not running in the state machine (ie: the device has already
+            // been explicitly selected).
             send_status(&status, crate::StatusUpdate::PresenceRequired);
             let msg = dummy_make_credentials_cmd();
             let _ = dev.send_msg_cancellable(&msg, alive, Some(&status)); // Ignore answer, return "NoCredentials"

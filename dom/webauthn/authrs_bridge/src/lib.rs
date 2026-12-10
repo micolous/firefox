@@ -50,6 +50,7 @@ use xpcom::interfaces::{
     nsIWebAuthnSignPromise, nsIWebAuthnSignResult,
 };
 use xpcom::{xpcom_method, RefPtr};
+
 mod about_webauthn_controller;
 use about_webauthn_controller::*;
 mod test_token;
@@ -980,6 +981,7 @@ impl AuthrsService {
             },
             pin: None,
             use_ctap1_fallback: !static_prefs::pref!("security.webauthn.ctap2"),
+            disable_preflight_filter_ctap2: false,
         };
 
         let mut guard = self.transaction.lock().unwrap();
@@ -1228,6 +1230,7 @@ impl AuthrsService {
             },
             pin: None,
             use_ctap1_fallback: !static_prefs::pref!("security.webauthn.ctap2"),
+            disable_preflight_filter_ctap2: false,
         };
 
         let mut guard = self.transaction.lock().unwrap();
