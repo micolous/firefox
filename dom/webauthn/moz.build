@@ -16,6 +16,9 @@ XPCOM_MANIFESTS += [
 ]
 
 XPIDL_SOURCES += [
+    "nsICtapCableChannel.idl",
+    "nsICtapCableDiscovery.idl",
+    "nsICtapCableHandshake.idl",
     "nsIWebAuthnArgs.idl",
     "nsIWebAuthnAttObj.idl",
     "nsIWebAuthnPromise.idl",
@@ -104,6 +107,7 @@ if CONFIG["OS_TARGET"] == "WINNT":
     ]
 
 MOCHITEST_MANIFESTS += ["tests/mochitest.toml"]
+XPCSHELL_TESTS_MANIFESTS += ["tests/unit/xpcshell.toml"]
 BROWSER_CHROME_MANIFESTS += [
     "tests/browser/browser.toml",
 ]
