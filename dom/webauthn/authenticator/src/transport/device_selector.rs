@@ -201,7 +201,9 @@ pub mod tests {
     use super::*;
     use crate::{
         consts::Capability,
-        ctap2::commands::get_info::{AuthenticatorInfo, AuthenticatorOptions},
+        ctap2::commands::get_info::{
+            AuthenticatorInfo, AuthenticatorOptions, AuthenticatorVersion,
+        },
         errors::HIDError,
         transport::{CtapVersionSupport, FidoDevice, FidoProtocol},
         u2ftypes::U2FDeviceInfo,
@@ -248,6 +250,40 @@ pub mod tests {
                 client_pin: Some(true),
                 ..Default::default()
             },
+            ..Default::default()
+        };
+        dev.set_authenticator_info(info);
+        assert!(!dev.supports_ctap1());
+        assert!(dev.supports_ctap2());
+        assert!(!dev.get_ctap2_failed());
+        assert_eq!(FidoProtocol::CTAP2, dev.get_protocol());
+    }
+
+    /// Make a CTAP 2.1 authenticator that supports built-in user verification.
+    pub(crate) fn make_device_with_built_in_uv(dev: &mut Device) {
+        dev.set_device_info(gen_info(
+            dev.id(),
+            Capability::WINK | Capability::CBOR | Capability::NMSG,
+        ));
+        dev.set_cid([1, 2, 3, 4]); // Need to set something other than broadcast
+        assert!(matches!(
+            dev.downgrade_to_ctap1()
+                .expect_err("downgrading to CTAP1 should fail when NMSG"),
+            HIDError::UnexpectedVersion
+        ));
+        dev.create_channel();
+        let info = AuthenticatorInfo {
+            versions: vec![
+                AuthenticatorVersion::FIDO_2_0,
+                AuthenticatorVersion::FIDO_2_1,
+            ],
+            options: AuthenticatorOptions {
+                user_verification: Some(true),
+                make_cred_uv_not_rqd: Some(true),
+                ..Default::default()
+            },
+            max_credential_count_in_list: Some(4),
+            max_credential_id_length: Some(65535),
             ..Default::default()
         };
         dev.set_authenticator_info(info);
