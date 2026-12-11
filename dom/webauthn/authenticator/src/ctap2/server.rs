@@ -47,10 +47,22 @@ impl RpIdHash {
     }
 }
 
-// NOTE: WebAuthn requires all fields and CTAP2 does not.
+/// Relying Party Parameters for Credential Generation ([`PublicKeyCredentialRpEntity`][0]).
+//
+/// [0]: https://w3c.github.io/webauthn/#dictdef-publickeycredentialrpentity
 #[derive(Debug, Serialize, Clone, Default, Deserialize, PartialEq, Eq)]
 pub struct RelyingParty {
     pub id: String,
+
+    /// Human-palatable identifier for the Relying Party.
+    ///
+    /// [This parameter is REQUIRED in WebAuthn][1], but it is deprecated in WebAuthn-3.
+    ///
+    /// [This parameter is OPTIONAL in CTAP2][2], but iOS 27's `AuthenticationServicesCore` caBLE
+    /// authenticator REQUIRES this.
+    ///
+    /// [1]: https://www.w3.org/TR/webauthn-3/#dom-publickeycredentialentity-name
+    /// [2]: https://fidoalliance.org/specs/fido-v2.3-ps-20260226/fido-client-to-authenticator-protocol-v2.3-ps-20260226.html#authenticatorMakeCredential:~:text=%28optionally%29%20a%20human%2Dfriendly%20RP%20name%20of%20type%20text%20string%2E%20The%20RP%20name%20is%20to%20be%20used%20by%20the%20authenticator%20when%20displaying%20the%20credential%20to%20the%20user%20for%20selection%20and%20usage%20authorization%2E
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
 }

@@ -27,9 +27,7 @@ use crate::ctap2::commands::credential_management::{
     CredentialManagementResult, CredentialRpListEntry,
 };
 use crate::ctap2::commands::get_assertion::{GetAssertion, GetAssertionOptions};
-use crate::ctap2::commands::make_credentials::{
-    dummy_make_credentials_cmd, MakeCredentials, MakeCredentialsOptions,
-};
+use crate::ctap2::commands::make_credentials::{MakeCredentials, MakeCredentialsOptions};
 use crate::ctap2::commands::reset::Reset;
 use crate::ctap2::commands::{
     large_blobs, repackage_pin_errors, CommandError, PinUvAuthCommand, PinUvAuthResult,
@@ -83,6 +81,7 @@ macro_rules! handle_errors {
     ($error: expr, $status: expr, $callback: expr, $pin_uv_auth_result: expr, $skip_uv: expr) => {
         let mut _dummy_skip_puap = false;
         let mut _dummy_cached_puat = false;
+        let _dummy_discoverable = false;
         handle_errors!(
             $error,
             $status,
@@ -90,11 +89,13 @@ macro_rules! handle_errors {
             $pin_uv_auth_result,
             $skip_uv,
             _dummy_skip_puap,
-            _dummy_cached_puat
+            _dummy_cached_puat,
+            _dummy_discoverable
         )
     };
     ($error: expr, $status: expr, $callback: expr, $pin_uv_auth_result: expr, $skip_uv: expr, $skip_puap: expr) => {
         let mut _dummy_cached_puat = false;
+        let _dummy_discoverable = false;
         handle_errors!(
             $error,
             $status,
@@ -102,10 +103,24 @@ macro_rules! handle_errors {
             $pin_uv_auth_result,
             $skip_uv,
             $skip_puap,
-            _dummy_cached_puat
+            _dummy_cached_puat,
+            _dummy_discoverable
         )
     };
     ($error: expr, $status: expr, $callback: expr, $pin_uv_auth_result: expr, $skip_uv: expr, $skip_puap: expr, $cached_puat: expr) => {
+        let _dummy_discoverable = false;
+        handle_errors!(
+            $error,
+            $status,
+            $callback,
+            $pin_uv_auth_result,
+            $skip_uv,
+            $skip_puap,
+            $cached_puat,
+            _dummy_discoverable
+        )
+    };
+    ($error: expr, $status: expr, $callback: expr, $pin_uv_auth_result: expr, $skip_uv: expr, $skip_puap: expr, $cached_puat: expr, $discoverable: expr) => {
         match $error {
             HIDError::Command(CommandError::StatusCode(StatusCode::ChannelBusy, _)) => {
                 // Channel busy. Client SHOULD retry the request after a short delay.
@@ -148,6 +163,12 @@ macro_rules! handle_errors {
             }
             HIDError::Command(CommandError::StatusCode(StatusCode::CredentialExcluded, _)) => {
                 $callback.call(Err(AuthenticatorError::CredentialExcluded));
+                break;
+            }
+            HIDError::Command(CommandError::StatusCode(StatusCode::NoCredentials, _)) => {
+                $callback.call(Err(AuthenticatorError::NoCredentials {
+                    discoverable: $discoverable,
+                }));
                 break;
             }
             HIDError::Command(CommandError::StatusCode(StatusCode::PinAuthInvalid, _))
@@ -558,6 +579,7 @@ pub fn register<Dev: FidoDevice>(
             ),
             callback
         );
+
         // Do "pre-flight": Filter the exclude-list
         if makecred.exclude_list.is_empty()
             || (dev.get_protocol() == FidoProtocol::CTAP2 && args.disable_preflight_filter_ctap2)
@@ -579,28 +601,37 @@ pub fn register<Dev: FidoDevice>(
             // The authenticator will reject the final MakeCredential request, but wait for user
             // presence.
         } else {
-            let key_handle = do_credential_list_filtering_ctap1(
+            match do_credential_list_filtering_ctap1(
                 dev,
                 &makecred.exclude_list,
                 &makecred.rp,
                 &makecred.client_data_hash,
                 &status,
-            );
-            // That handle was already registered with the token
-            if key_handle.is_some() {
-                // Now we need to send a dummy registration request, to make the token blink
-                // Spec says "dummy appid and invalid challenge". We use the same, as we do for
-                // making the token blink upon device selection.
-                send_status(&status, crate::StatusUpdate::PresenceRequired);
-                let msg = dummy_make_credentials_cmd();
-                let _ = dev.send_msg_cancellable(&msg, alive, Some(&status)); // Ignore answer, return "CredentialExcluded"
-                callback.call(Err(AuthenticatorError::CredentialExcluded));
-                return false;
+            ) {
+                Some(key_handle) => makecred.exclude_list = vec![key_handle],
+                None => makecred.exclude_list = vec![],
             }
         }
 
+        if !makecred.exclude_list.is_empty() && !args.disable_preflight_filter_ctap2 {
+            // A key handle was already registered with this token.
+            // CTAP 2.3, §10.2, Step 2, "If excludeList is not empty":
+            // Now we need to send a dummy registration request, to make the token blink
+            // Spec says "dummy appid and invalid challenge". We use the same, as we do for
+            // making the token blink upon device selection.
+            //
+            // When this is called from inside the StateMachine, we need to provide an
+            // opportunity for another authenticator to step in which is not excluded. Doing it
+            // this way also lets us tell the user which of their authenticators already holds
+            // a credential.
+            send_status(&status, crate::StatusUpdate::PresenceRequired);
+            let _ = dev.block_and_blink(alive, Some(&status)); // Ignore answer
+            callback.call(Err(AuthenticatorError::CredentialExcluded));
+            return false;
+        }
+
         debug!("------------------------------------------------------------------");
-        debug!("{makecred:?} using {pin_uv_auth_result:?}");
+        info!("{makecred:?} using {pin_uv_auth_result:?}");
         debug!("------------------------------------------------------------------");
         send_status(&status, crate::StatusUpdate::PresenceRequired);
         let resp = dev.send_msg_cancellable(&makecred, alive, Some(&status));
@@ -622,6 +653,7 @@ pub fn register<Dev: FidoDevice>(
                         }
                     }
                 }
+                info!("MakeCredential result: {result:?}");
                 callback.call(Ok(result));
                 return true;
             }
@@ -772,13 +804,10 @@ pub fn sign<Dev: FidoDevice>(
             // credential) and when not running in the state machine (ie: the device has already
             // been explicitly selected).
             send_status(&status, crate::StatusUpdate::PresenceRequired);
-            let msg = dummy_make_credentials_cmd();
-            let _ = dev.send_msg_cancellable(&msg, alive, Some(&status)); // Ignore answer, return "NoCredentials"
-            callback.call(Err(HIDError::Command(CommandError::StatusCode(
-                StatusCode::NoCredentials,
-                None,
-            ))
-            .into()));
+            let _ = dev.block_and_blink(alive, Some(&status)); // Ignore answer
+            callback.call(Err(AuthenticatorError::NoCredentials {
+                discoverable: false,
+            }));
             return false;
         }
 
@@ -794,13 +823,24 @@ pub fn sign<Dev: FidoDevice>(
         };
 
         debug!("------------------------------------------------------------------");
-        debug!("{get_assertion:?} using {pin_uv_auth_result:?}");
+        info!("{get_assertion:?} using {pin_uv_auth_result:?}");
         debug!("------------------------------------------------------------------");
         send_status(&status, crate::StatusUpdate::PresenceRequired);
         let mut results = match dev.send_msg_cancellable(&get_assertion, alive, Some(&status)) {
             Ok(results) => results,
             Err(e) => {
-                handle_errors!(e, status, callback, pin_uv_auth_result, skip_uv);
+                let mut _dummy_skip_puat = false;
+                let mut _dummy_cached_puat = false;
+                handle_errors!(
+                    e,
+                    status,
+                    callback,
+                    pin_uv_auth_result,
+                    skip_uv,
+                    _dummy_skip_puat,
+                    _dummy_cached_puat,
+                    original_allow_list_was_empty
+                );
             }
         };
         // NOTE: We send here the whole array, in order to keep dependencies down. We could

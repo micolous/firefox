@@ -13,6 +13,11 @@ XPCOMUtils.defineLazyServiceGetter(
   Ci.nsIWebAuthnService
 );
 
+ChromeUtils.defineESModuleGetters(lazy, {
+  QRCodeGenerator:
+    "moz-src:///browser/components/qrcode/QRCodeGenerator.sys.mjs",
+});
+
 export let WebAuthnPromptHelper = {
   _icon: "webauthn-notification-icon",
   _topic: "webauthn-prompt",
@@ -56,6 +61,7 @@ export let WebAuthnPromptHelper = {
     // aTopic is equal to this._topic
 
     let data = JSON.parse(aData);
+    console.log("WebAuthnPrompt:", data);
 
     // If we receive a cancel, it might be a WebAuthn prompt starting in another
     // window, and the other window's browsing context will send out the
@@ -84,6 +90,16 @@ export let WebAuthnPromptHelper = {
         data.tid,
         "alreadyRegistered",
         "webauthn-already-registered-prompt"
+      );
+    } else if (data.prompt.type == "no-credentials") {
+      this.show_info(
+        browsingContext,
+        data.origin,
+        data.tid,
+        "noCredentials",
+        data.prompt.discoverable
+          ? "webauthn-no-credentials-discoverable-prompt"
+          : "webauthn-no-credentials-prompt"
       );
     } else if (data.prompt.type == "select-device") {
       this.show_info(
